@@ -209,10 +209,12 @@ after the artist:
 
 The quality depends on what your Navidrome knows. **With
 [Last.fm configured in Navidrome](https://www.navidrome.org/docs/usage/external-integrations/)**,
-the station uses each artist's top tracks and their similar artists. Without
-it, NaviPlayer falls back to the artist's most-played and favourite songs and
-to songs from the same genres in your library, so it only gets as varied as
-your genre tags. Similar artists are always limited to artists in your library.
+the station uses each artist's top tracks and their similar artists. Similar
+artists are always limited to artists in your library, so when few of them
+are, the station also draws on the albums of the artists Navidrome's
+similar-songs mix turns up. Without Last.fm, NaviPlayer falls back to the
+artist's most-played and favourite songs and to songs from the same genres in
+your library, so it only gets as varied as your genre tags.
 
 ### Uploads
 

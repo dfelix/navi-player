@@ -12,7 +12,9 @@
 //   with the artist's own albums when that list is short;
 // - Navidrome's similar artists (also Last.fm), and their top tracks;
 // - Navidrome's similar-songs mix seeded from the artist;
-// - when the similar-artist sources are thin, songs from the artist's genres.
+// - when those are thin (few similar artists are in the library), songs from
+//   the albums of the artists the mix turned up;
+// - and when that's still thin, songs from the artist's genres.
 
 import type { NavidromeClient } from "@/api/client";
 import type { Song } from "@/api/types";
@@ -34,6 +36,8 @@ const TOP_SONGS = 30;
 const MIN_OWN = 12;
 const MAX_ALBUMS = 8;
 const MAX_SIMILAR_ARTISTS = 8;
+const MAX_MIX_ARTISTS = 6;
+const ALBUMS_PER_MIX_ARTIST = 2;
 const PER_SIMILAR_ARTIST = 10;
 const SERVER_MIX = 50;
 // Fewer than this from the similar sources and genre is used to fill in.
@@ -78,11 +82,55 @@ function genresOf(songs: Song[]): string[] {
     .map(([genre]) => genre);
 }
 
-async function albumSongs(client: NavidromeClient, station: ArtistStation): Promise<Song[]> {
-  const artist = await client.getArtist(station.id);
-  const albums = (artist.albums ?? []).slice(0, MAX_ALBUMS);
+async function albumSongs(
+  client: NavidromeClient,
+  artistId: string,
+  pick: (albums: { id: string }[]) => { id: string }[] = (albums) => albums.slice(0, MAX_ALBUMS),
+): Promise<Song[]> {
+  const artist = await client.getArtist(artistId);
+  const albums = pick(artist.albums ?? []);
   const full = await Promise.all(albums.map((a) => client.getAlbum(a.id).catch(() => null)));
   return full.flatMap((album) => album?.song ?? []);
+}
+
+// What you play and favourite most first.
+const byListening = (a: Song, b: Song) =>
+  Number(!!b.starred) - Number(!!a.starred) || (b.playCount ?? 0) - (a.playCount ?? 0);
+
+// Round-robin, so the first lists come first but each gets a turn.
+function roundRobin(lists: Song[][], per: number): Song[] {
+  const out: Song[] = [];
+  for (let i = 0; i < per; i++) {
+    for (const list of lists) if (list[i]) out.push(list[i]!);
+  }
+  return out;
+}
+
+// The artists in the server's mix, by how often they appear: all in the
+// library and related, even when few of Last.fm's similar artists are.
+function mixArtists(mix: Song[], station: ArtistStation): string[] {
+  const counts = new Map<string, number>();
+  for (const song of mix) {
+    if (!song.artistId || isBy(song, station)) continue;
+    counts.set(song.artistId, (counts.get(song.artistId) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_MIX_ARTISTS)
+    .map(([id]) => id);
+}
+
+// A few of each mix artist's albums, picked at random so each top-up brings
+// something new; their songs best first, the artists taking turns.
+async function mixArtistsSongs(client: NavidromeClient, ids: string[]): Promise<Song[]> {
+  const pick = (albums: { id: string }[]) =>
+    [...albums].sort(() => Math.random() - 0.5).slice(0, ALBUMS_PER_MIX_ARTIST);
+  const lists = await Promise.all(
+    ids.map(async (id) =>
+      (await settled(albumSongs(client, id, pick), "mix artist")).sort(byListening),
+    ),
+  );
+  return roundRobin(lists, PER_SIMILAR_ARTIST);
 }
 
 // Everything the station can draw from, split into the artist's own songs
@@ -100,12 +148,8 @@ export async function gatherArtistRadio(
         const lists = await Promise.all(
           artists.map((a) => settled(client.getTopSongs(a.name, PER_SIMILAR_ARTIST), "similar")),
         );
-        // Round-robin, so the closest artists come first but each gets a turn.
-        const out: Song[] = [];
-        for (let i = 0; i < PER_SIMILAR_ARTIST; i++) {
-          for (const list of lists) if (list[i]) out.push(list[i]!);
-        }
-        return out;
+        // The closest artists first, but each gets a turn.
+        return roundRobin(lists, PER_SIMILAR_ARTIST);
       }),
       "similar artists",
     ),
@@ -116,17 +160,24 @@ export async function gatherArtistRadio(
   if (own.length < MIN_OWN) {
     // No top-songs list for this artist: rank their own tracks by what you
     // play and favourite instead.
-    const extra = (await settled(albumSongs(client, station), "albums"))
+    const extra = (await settled(albumSongs(client, station.id), "albums"))
       .filter((s) => isBy(s, station))
-      .sort(
-        (a, b) =>
-          Number(!!b.starred) - Number(!!a.starred) || (b.playCount ?? 0) - (a.playCount ?? 0),
-      );
+      .sort(byListening);
     fromAlbums = extra.length;
     own = [...own, ...extra];
   }
 
   let others = [...similar, ...mix].filter((s) => !isBy(s, station));
+  let fromMixArtists = 0;
+  if (others.length < MIN_OTHERS) {
+    // Few of Last.fm's similar artists are in the library: widen with the
+    // library's songs by the artists the server's mix turned up.
+    const extra = (await mixArtistsSongs(client, mixArtists(mix, station))).filter(
+      (s) => !isBy(s, station),
+    );
+    fromMixArtists = extra.length;
+    others = [...others, ...extra];
+  }
   let fromGenre = 0;
   if (others.length < MIN_OTHERS) {
     const genres = genresOf(own);
@@ -146,6 +197,7 @@ export async function gatherArtistRadio(
       albums: fromAlbums,
       similarArtists: similar.length,
       serverMix: mix.length,
+      mixArtists: fromMixArtists,
       genre: fromGenre,
     },
   };

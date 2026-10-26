@@ -158,6 +158,43 @@ describe("gatherArtistRadio", () => {
     expect(pool.sources.albums).toBe(20);
   });
 
+  it("widens with the mix's artists' albums when few similar artists are in the library", async () => {
+    const inLibrary = (artist: string, id: string, n: number) =>
+      Array.from({ length: n }, (_, i) => song(`${artist}${i}`, artist, { artistId: id }));
+    const albums: Record<string, Song[]> = {
+      "c-al": inLibrary("Coastliners", "c", 12).map((s, i) => ({ ...s, playCount: i })),
+      "d-al": inLibrary("Driftwood", "d", 3),
+    };
+    const getArtist = jest.fn(async (id: string) => ({
+      id,
+      name: id,
+      albums: [{ id: `${id}-al` }],
+    }));
+    const c = client({
+      getArtistInfo: jest.fn(async () => ({ similarArtist: [{ id: "h", name: "Halfmoons" }] })),
+      getSimilarSongs: jest.fn(async () => [
+        ...inLibrary("Coastliners", "c", 2),
+        ...inLibrary("Driftwood", "d", 1),
+        song("selfmix", STATION.name),
+      ]),
+      getArtist,
+      getAlbum: jest.fn(async (id: string) => ({ id, song: albums[id] ?? [] })),
+    });
+    const pool = await gatherArtistRadio(c, STATION);
+    // Coastliners appears most in the mix, so goes first; the artist
+    // themselves never counts.
+    expect(getArtist.mock.calls.map(([id]) => id)).toEqual(["c", "d"]);
+    expect(pool.sources.mixArtists).toBe(13);
+    // Their most played first, the two artists taking turns (Driftwood0 is
+    // already in the mix).
+    expect(pool.others.slice(13, 16).map((s) => s.id)).toEqual([
+      "Coastliners11",
+      "Coastliners10",
+      "Driftwood1",
+    ]);
+    expect(c.getSongsByGenre).not.toHaveBeenCalled();
+  });
+
   it("falls back to the artist's genres when nothing similar is known", async () => {
     const c = client({
       getTopSongs: jest.fn(async (artist: string) =>
