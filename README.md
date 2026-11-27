@@ -312,4 +312,4 @@ stack, project layout, translations, tests and building images.
 
 ## Licence
 
-NaviPlayer doesn't have a licence yet.
+NaviPlayer is released under the [MIT License](LICENSE).
